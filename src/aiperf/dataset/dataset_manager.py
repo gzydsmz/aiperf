@@ -29,7 +29,7 @@ from aiperf.common.enums import (
     MessageType,
 )
 from aiperf.common.environment import Environment
-from aiperf.common.exceptions import MemoryMapSerializationError
+from aiperf.common.exceptions import DatasetLoaderError, MemoryMapSerializationError
 from aiperf.common.hooks import on_command, on_request, on_stop
 from aiperf.common.messages import (
     ConversationRequestMessage,
@@ -191,7 +191,12 @@ class DatasetManager(ReplyClientMixin, BaseComponentService):
         try:
             await self._do_profile_configure(message)
         except Exception as e:
-            self.exception(f"Dataset configuration failed: {e!r}")
+            # Invalid dataset inputs are actionable user errors. Keep unexpected
+            # failures diagnostic, without printing a traceback for validation.
+            if isinstance(e, DatasetLoaderError):
+                self.error(f"Dataset configuration failed: {e}")
+            else:
+                self.exception(f"Dataset configuration failed: {e!r}")
             try:
                 await self.publish(
                     DatasetConfigurationFailedNotification(

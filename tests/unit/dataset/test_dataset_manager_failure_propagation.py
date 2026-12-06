@@ -26,7 +26,7 @@ import pytest
 from aiperf.common.control_structs import Command
 from aiperf.common.enums import CommandType
 from aiperf.common.environment import Environment
-from aiperf.common.exceptions import InvalidStateError
+from aiperf.common.exceptions import DatasetLoaderError, InvalidStateError
 from aiperf.common.messages import (
     DatasetConfigurationFailedNotification,
 )
@@ -50,6 +50,44 @@ def timing_run() -> BenchmarkRun:
 class TestDatasetManagerPublishesFailureNotification:
     """DatasetManager must publish DatasetConfigurationFailedNotification when
     its PROFILE_CONFIGURE handler raises, so peers can break their waits."""
+
+    @pytest.mark.parametrize("error_type", [DatasetLoaderError, RuntimeError])
+    @pytest.mark.asyncio
+    async def test_configuration_error_diagnostics_and_failure_propagation(
+        self,
+        base_run: BenchmarkRun,
+        caplog: pytest.LogCaptureFixture,
+        error_type: type[Exception],
+    ) -> None:
+        """User errors stay readable; internal failures keep their traceback."""
+        manager = DatasetManager(run=base_run, service_id="test_service")
+        await manager.initialize()
+        manager.publish = AsyncMock()
+        error = error_type("invalid filters; available filters: harness=[tool_calling]")
+
+        with (
+            patch.object(manager, "_do_profile_configure", side_effect=error),
+            caplog.at_level("ERROR"),
+            pytest.raises(error_type) as raised,
+        ):
+            await manager._profile_configure_command(
+                Command(cid="c-1", cmd=CommandType.PROFILE_CONFIGURE)
+            )
+
+        assert raised.value is error
+        records = [
+            record
+            for record in caplog.records
+            if record.getMessage().startswith("Dataset configuration failed:")
+        ]
+        assert len(records) == 1
+        assert "available filters: harness=[tool_calling]" in records[0].getMessage()
+        assert bool(records[0].exc_info) is (error_type is RuntimeError)
+        manager.publish.assert_awaited_once()
+        notification = manager.publish.await_args.args[0]
+        assert isinstance(notification, DatasetConfigurationFailedNotification)
+        assert notification.service_id == manager.service_id
+        assert notification.error == f"{error_type.__name__}: {error}"
 
     @pytest.mark.asyncio
     async def test_failure_in_configure_publishes_notification_and_reraises(
